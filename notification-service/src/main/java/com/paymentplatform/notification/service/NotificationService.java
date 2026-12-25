@@ -9,6 +9,7 @@ import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -58,6 +59,24 @@ public class NotificationService {
     }
 
     /**
+     * Applies a worker's report that a notification was delivered.
+     * A report for an unknown id is a bug retrying cannot fix, so it goes to the dead-letter topic.
+     */
+    @Transactional
+    public void recordSent(UUID notificationId, int attempts, Instant sentAt) {
+        requireForReport(notificationId).recordSent(attempts, sentAt);
+    }
+
+    /**
+     * Applies a worker's report that it gave up on a notification.
+     * The request is in the channel's dead-letter topic by then, ready to be inspected or replayed.
+     */
+    @Transactional
+    public void recordFailed(UUID notificationId, int attempts, String error) {
+        requireForReport(notificationId).recordFailed(attempts, error);
+    }
+
+    /**
      * Returns a user's most recent notifications, newest first.
      * An unknown user simply has none, so this never returns 404.
      */
@@ -73,6 +92,15 @@ public class NotificationService {
     @Transactional(readOnly = true)
     public Notification get(UUID id) {
         return notifications.findById(id).orElseThrow(() -> new NotificationNotFoundException(id));
+    }
+
+    /**
+     * Loads the notification a delivery report is about.
+     * Throws IllegalArgumentException if there is none, which the Kafka error handler does not retry.
+     */
+    private Notification requireForReport(UUID notificationId) {
+        return notifications.findById(notificationId).orElseThrow(
+                () -> new IllegalArgumentException("Delivery report for unknown notification " + notificationId));
     }
 
     /**

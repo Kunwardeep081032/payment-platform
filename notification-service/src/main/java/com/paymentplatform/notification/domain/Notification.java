@@ -60,6 +60,12 @@ public class Notification {
 
     private Instant sentAt;
 
+    @Column(nullable = false)
+    private int dispatchCount;
+
+    @Column(nullable = false)
+    private Instant lastDispatchedAt;
+
     /**
      * Used only by Hibernate when loading a row.
      * Application code creates notifications with the public constructor.
@@ -80,7 +86,72 @@ public class Notification {
         this.subject = subject;
         this.body = body;
         this.status = DeliveryStatus.PENDING;
-        this.createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        this.createdAt = now();
+        this.dispatchCount = 1;
+        this.lastDispatchedAt = this.createdAt;
+    }
+
+    /**
+     * Applies a worker's report that the message was delivered.
+     * The tries are always counted; the status changes only if the state machine allows it.
+     */
+    public void recordSent(int attempts, Instant sentAt) {
+        this.attempts += attempts;
+        if (status.canMoveTo(DeliveryStatus.SENT)) {
+            status = DeliveryStatus.SENT;
+            this.sentAt = sentAt;
+        }
+    }
+
+    /**
+     * Applies a worker's report that it gave up, keeping the error (cut to fit the column).
+     * Ignored for the status of an already SENT notification, since the message did arrive.
+     */
+    public void recordFailed(int attempts, String error) {
+        this.attempts += attempts;
+        if (status == DeliveryStatus.SENT) {
+            return;
+        }
+        lastError = truncate(error);
+        if (status.canMoveTo(DeliveryStatus.FAILED)) {
+            status = DeliveryStatus.FAILED;
+        }
+    }
+
+    /**
+     * Records that the notification is being handed to its worker again, because no report came.
+     * Reconciliation calls this before republishing the request.
+     */
+    public void redispatch() {
+        dispatchCount++;
+        lastDispatchedAt = now();
+    }
+
+    /**
+     * Marks the notification FAILED because no worker ever reported on it.
+     * Reconciliation calls this once the maximum number of dispatches is reached.
+     */
+    public void giveUp(String reason) {
+        if (status == DeliveryStatus.PENDING) {
+            status = DeliveryStatus.FAILED;
+            lastError = truncate(reason);
+        }
+    }
+
+    /**
+     * Returns the current time at the precision PostgreSQL stores.
+     * Without the truncation a value read back from the database would differ from the one returned.
+     */
+    private static Instant now() {
+        return Instant.now().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    /**
+     * Cuts a text to the 500 characters the last_error column holds.
+     * Worker errors can include long provider messages.
+     */
+    private static String truncate(String text) {
+        return text == null || text.length() <= 500 ? text : text.substring(0, 500);
     }
 
     /**
@@ -169,5 +240,13 @@ public class Notification {
      */
     public Instant getSentAt() {
         return sentAt;
+    }
+
+    /**
+     * Returns how many times the notification was handed to its worker.
+     * 1 at creation; reconciliation adds one each time it asks again.
+     */
+    public int getDispatchCount() {
+        return dispatchCount;
     }
 }

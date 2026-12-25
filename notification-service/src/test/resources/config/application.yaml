@@ -2,8 +2,16 @@
 platform:
   outbox:
     publisher-enabled: false
+  notifications:
+    reconciliation:
+      # Tests call the reconciler directly instead of on a timer
+      enabled: false
 
 spring:
+  datasource:
+    # A Postgres container started by Testcontainers on first use and shared by every test in the run.
+    # Needs only Docker; the credentials in application.yaml are ignored for it.
+    url: jdbc:tc:postgresql:17-alpine:///notifications?TC_DAEMON=true
   kafka:
     listener:
       auto-startup: false

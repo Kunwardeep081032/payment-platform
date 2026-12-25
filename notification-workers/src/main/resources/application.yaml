@@ -9,3 +9,40 @@ spring:
     consumer:
       group-id: notification-workers
       auto-offset-reset: earliest
+    producer:
+      acks: all
+      properties:
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+  # MailHog locally: SMTP on 1025, inbox at http://localhost:8025
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    properties:
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+
+workers:
+  email:
+    from: ${MAIL_FROM:no-reply@paymentplatform.local}
+  sms:
+    url: ${SMS_API_URL:http://localhost:8090/sms}
+  push:
+    url: ${PUSH_API_URL:http://localhost:8090/push}
+  # Tries per delivery before giving up and sending the request to the channel's dead-letter topic
+  retry:
+    max-attempts: 3
+    initial-backoff: 1s
+    multiplier: 2
+  dedup:
+    # How long a worker may hold a delivery before another may take it over
+    claim-timeout: 2m
+    # How long delivered ids are remembered, so a redelivered request is not sent twice
+    remember-sent-for: 7d

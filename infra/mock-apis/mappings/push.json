@@ -1,0 +1,8 @@
+{
+  "request": { "method": "POST", "url": "/push" },
+  "response": {
+    "status": 202,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "status": "queued" }
+  }
+}

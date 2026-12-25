@@ -1,0 +1,5 @@
+# Added to the main configuration during tests, which call the code directly instead of using Kafka
+spring:
+  kafka:
+    listener:
+      auto-startup: false

@@ -1,5 +1,7 @@
 package com.paymentplatform.notification.messaging;
 
+import com.paymentplatform.events.NotificationFailedEvent;
+import com.paymentplatform.events.NotificationSentEvent;
 import com.paymentplatform.events.PaymentCompletedEvent;
 import com.paymentplatform.events.PaymentFailedEvent;
 import com.paymentplatform.events.RefundCompletedEvent;
@@ -78,5 +80,27 @@ class EventHandlers {
     EventHandler refundFailed(JsonMapper json, PaymentNotifications wording, NotificationService notifications) {
         return new JsonEventHandler<>(json, RefundFailedEvent.TYPE, RefundFailedEvent.class,
                 (eventId, event) -> notifications.send(eventId, wording.refundFailed(event)));
+    }
+
+    /**
+     * Applies a worker's report that a notification was delivered.
+     * Also confirms deliveries again after reconciliation, which changes nothing the second time.
+     */
+    @Bean
+    EventHandler notificationSent(JsonMapper json, NotificationService notifications) {
+        return new JsonEventHandler<>(json, NotificationSentEvent.TYPE, NotificationSentEvent.class,
+                (eventId, event) -> notifications.recordSent(event.notificationId(), event.attempts(),
+                        event.sentAt()));
+    }
+
+    /**
+     * Applies a worker's report that it gave up on a notification.
+     * The notification becomes FAILED with the worker's error.
+     */
+    @Bean
+    EventHandler notificationFailed(JsonMapper json, NotificationService notifications) {
+        return new JsonEventHandler<>(json, NotificationFailedEvent.TYPE, NotificationFailedEvent.class,
+                (eventId, event) -> notifications.recordFailed(event.notificationId(), event.attempts(),
+                        event.error()));
     }
 }

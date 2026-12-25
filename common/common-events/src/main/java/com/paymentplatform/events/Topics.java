@@ -13,6 +13,9 @@ public final class Topics {
     public static final String NOTIFICATION_SMS = "notification.sms";
     public static final String NOTIFICATION_PUSH = "notification.push";
 
+    /** Delivery reports from the notification workers, read by notification-service. */
+    public static final String NOTIFICATION_DELIVERY = "notification.delivery";
+
     /**
      * Not meant to be instantiated.
      * This class only holds topic names.

@@ -1,5 +1,6 @@
 package com.paymentplatform.common.messaging;
 
+import com.paymentplatform.events.EventHeaders;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.Header;
@@ -10,8 +11,8 @@ import java.util.UUID;
 /** An event as it travels through Kafka: a JSON payload, with the id and type in headers. */
 public record EventMessage(UUID id, String type, String payload) {
 
-    private static final String ID_HEADER = "event-id";
-    private static final String TYPE_HEADER = "event-type";
+    private static final String ID_HEADER = EventHeaders.ID;
+    private static final String TYPE_HEADER = EventHeaders.TYPE;
 
     public static EventMessage from(ConsumerRecord<String, String> record) {
         return new EventMessage(

@@ -1,0 +1,8 @@
+{
+  "request": { "method": "POST", "url": "/sms" },
+  "response": {
+    "status": 202,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "status": "queued" }
+  }
+}

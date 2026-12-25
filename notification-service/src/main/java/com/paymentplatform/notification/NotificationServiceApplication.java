@@ -2,7 +2,9 @@ package com.paymentplatform.notification;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 
+@ConfigurationPropertiesScan
 @SpringBootApplication(scanBasePackages = {"com.paymentplatform.notification", "com.paymentplatform.common"})
 public class NotificationServiceApplication {
 
