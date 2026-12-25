@@ -4,6 +4,10 @@ platform:
     publisher-enabled: false
 
 spring:
+  datasource:
+    # A Postgres container started by Testcontainers on first use and shared by every test in the run.
+    # Needs only Docker; the credentials in application.yaml are ignored for it.
+    url: jdbc:tc:postgresql:17-alpine:///payments?TC_DAEMON=true
   kafka:
     listener:
       auto-startup: false

@@ -1,0 +1,5 @@
+# Added to the main configuration during tests. Redis is not running in tests, so the limiter filter is off;
+# RateLimitFilterTests covers it with a fake limiter.
+gateway:
+  rate-limit:
+    enabled: false

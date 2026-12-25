@@ -1,6 +1,27 @@
-# Local development only. Postgres runs on the host; create its databases with infra/postgres/init.sql.
-# Start with: docker compose -f infra/docker-compose.yml up -d --wait
+# Local development only.
+#   Infrastructure only (services run from the IDE, Postgres on the host, see infra/postgres/init.sql):
+#     docker compose -f infra/docker-compose.yml up -d --wait
+#   Everything in containers, with its own Postgres (build the jars first: mvn -DskipTests package):
+#     docker compose -f infra/docker-compose.yml --profile apps up -d --build
+#   Then use the gateway at http://localhost:8080 (or $GATEWAY_PORT)
 name: payment-platform
+
+# Settings shared by the application containers (used with <<: below)
+x-app: &app
+  profiles: [apps]
+  restart: unless-stopped
+  depends_on:
+    kafka: { condition: service_healthy }
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    mailhog: { condition: service_started }
+    mock-apis: { condition: service_started }
+
+x-app-env: &app-env
+  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+  # Every service checks tokens against user-service's public key
+  JWT_JWK_SET_URI: http://user-service:8081/.well-known/jwks.json
+  JWT_ISSUER: http://user-service:8081
 
 services:
   kafka:
@@ -30,5 +51,120 @@ services:
       timeout: 10s
       retries: 12
 
+  # Remembers delivered notification ids, so a notification worker never sends the same message twice
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # Catches every email the email worker sends. Inbox: http://localhost:8025
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
+  # Stands in for the SMS and push providers (POST /sms, POST /push). Requests: http://localhost:8090/__admin/requests
+  mock-apis:
+    image: wiremock/wiremock:3.13.0
+    ports:
+      - "127.0.0.1:8090:8080"
+    volumes:
+      - ./mock-apis:/home/wiremock:ro
+
+  # ---- Everything below runs only with --profile apps ----
+
+  # Separate from the host's Postgres (port 5433), so container runs never touch local development data
+  postgres:
+    image: postgres:17-alpine
+    profiles: [apps]
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  user-service:
+    <<: *app
+    build: { context: .., dockerfile: infra/docker/app.Dockerfile, args: { MODULE: user-service } }
+    image: payment-platform/user-service
+    environment:
+      <<: *app-env
+      DB_URL: jdbc:postgresql://postgres:5432/users
+
+  payment-service:
+    <<: *app
+    build: { context: .., dockerfile: infra/docker/app.Dockerfile, args: { MODULE: payment-service } }
+    image: payment-platform/payment-service
+    environment:
+      <<: *app-env
+      DB_URL: jdbc:postgresql://postgres:5432/payments
+
+  ledger-service:
+    <<: *app
+    build: { context: .., dockerfile: infra/docker/app.Dockerfile, args: { MODULE: ledger-service } }
+    image: payment-platform/ledger-service
+    environment:
+      <<: *app-env
+      DB_URL: jdbc:postgresql://postgres:5432/ledger
+      # Adds the test top-up endpoint, so wallets can be funded; still behind login
+      SPRING_PROFILES_ACTIVE: demo
+
+  notification-service:
+    <<: *app
+    build: { context: .., dockerfile: infra/docker/app.Dockerfile, args: { MODULE: notification-service } }
+    image: payment-platform/notification-service
+    environment:
+      <<: *app-env
+      DB_URL: jdbc:postgresql://postgres:5432/notifications
+
+  notification-workers:
+    <<: *app
+    build: { context: .., dockerfile: infra/docker/app.Dockerfile, args: { MODULE: notification-workers } }
+    image: payment-platform/notification-workers
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      REDIS_HOST: redis
+      MAIL_HOST: mailhog
+      MAIL_PORT: 1025
+      SMS_API_URL: http://mock-apis:8080/sms
+      PUSH_API_URL: http://mock-apis:8080/push
+
+  api-gateway:
+    <<: *app
+    build: { context: .., dockerfile: infra/docker/app.Dockerfile, args: { MODULE: api-gateway } }
+    image: payment-platform/api-gateway
+    environment:
+      <<: *app-env
+      REDIS_HOST: redis
+      # Requests per minute; raise them for load tests (see infra/loadtest/README.md)
+      GATEWAY_RATELIMIT_AUTH_LIMIT: ${GATEWAY_AUTH_LIMIT:-10}
+      GATEWAY_RATELIMIT_USER_LIMIT: ${GATEWAY_USER_LIMIT:-120}
+      USER_SERVICE_URL: http://user-service:8081
+      PAYMENT_SERVICE_URL: http://payment-service:8082
+      LEDGER_SERVICE_URL: http://ledger-service:8083
+      NOTIFICATION_SERVICE_URL: http://notification-service:8084
+    # The only service reachable from the host: everything goes through the gateway.
+    # Set GATEWAY_PORT if 8080 is taken on your machine.
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+
 volumes:
   kafka-data:
+  redis-data:
+  pg-data:
