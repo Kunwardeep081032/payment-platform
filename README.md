@@ -154,33 +154,52 @@ Clients talk only to the gateway. Everything else (services, Kafka, databases, R
 ### 3. Architecture
 
 ```mermaid
-flowchart LR
-    client([Client]) -->|HTTPS + JWT| gw[API Gateway<br/>JWT check · rate limit · routing]
-    gw <-->|sliding-window counters| redis[(Redis)]
+flowchart TB
+    client([Client app])
 
-    gw --> us[User Service<br/>accounts · login · JWKS]
-    gw --> ps[Payment Service<br/>payments · refunds]
-    gw --> ls[Ledger Service<br/>wallets · double entry]
-    gw --> ns[Notification Service<br/>notifications · tracking]
+    subgraph edge [Edge]
+        gw[API Gateway<br/>JWT check · rate limit · routing]
+    end
 
-    us --- udb[(user_db<br/>+ outbox)]
-    ps --- pdb[(payment_db<br/>+ outbox)]
-    ls --- ldb[(ledger_db<br/>+ outbox)]
-    ns --- ndb[(notification_db<br/>+ outbox)]
+    subgraph services [Services]
+        direction LR
+        us[User Service<br/>accounts · login · JWKS]
+        ps[Payment Service<br/>payments · refunds]
+        ls[Ledger Service<br/>wallets · double entry]
+        ns[Notification Service<br/>notifications · tracking]
+    end
 
-    ps -- payment.events --> k{{Kafka}}
-    k -- payment.events --> ls
-    ls -- ledger.events --> k
-    k -- ledger.events --> ps
-    us -- user.events --> k
-    k -- "payment.events<br/>user.events" --> ns
-    ns -- "notification.email<br/>notification.sms<br/>notification.push" --> k
-    k --> w[Notification Workers<br/>retry · de-duplication]
-    w <-->|claims and sent markers| redis
-    w -->|SMTP| mail[MailHog]
-    w -->|HTTP| mock[SMS / push mock APIs]
-    w -- notification.delivery --> k
-    k -- notification.delivery --> ns
+    kafka{{Kafka event bus<br/>user · payment · ledger · notification topics}}
+
+    subgraph delivery [Delivery]
+        direction LR
+        w[Notification Workers<br/>retry · de-duplication]
+        mail[(SMTP<br/>MailHog)]
+        mock[(SMS and push<br/>mock APIs)]
+    end
+
+    subgraph data [Data: one database per service]
+        direction LR
+        udb[(user_db)]
+        pdb[(payment_db)]
+        ldb[(ledger_db)]
+        ndb[(notification_db)]
+        redis[(Redis)]
+    end
+
+    client -->|HTTPS + JWT| gw
+    gw -->|REST| services
+    gw -.->|rate-limit counters| redis
+    services <-->|events through the outbox| kafka
+    kafka -->|notification requests| w
+    w -->|delivery reports| kafka
+    w --> mail
+    w --> mock
+    w -.->|de-dup markers| redis
+    us --- udb
+    ps --- pdb
+    ls --- ldb
+    ns --- ndb
 ```
 
 **Architectural style.** Microservices with **database per service**. Requests that need an immediate answer
@@ -238,20 +257,18 @@ sequenceDiagram
     participant LDB as ledger_db
 
     C->>G: POST /api/payments (JWT, Idempotency-Key)
-    G->>G: verify JWT, rate limit
-    G->>P: forward
-    P->>PDB: BEGIN; INSERT payment PENDING ON CONFLICT DO NOTHING;<br/>INSERT outbox(payment.requested); COMMIT
-    P-->>C: 201 Created (PENDING)  [a retry gets 200 + Idempotent-Replayed]
-    loop outbox publisher (batched)
-        P->>K: payment.requested (key = payment id)
-    end
+    G->>G: verify JWT, apply rate limit
+    G->>P: forward request
+    P->>PDB: one transaction:<br/>insert payment PENDING (ON CONFLICT DO NOTHING)<br/>insert outbox event payment.requested
+    P-->>C: 201 Created, status PENDING (a retry gets 200 + Idempotent-Replayed)
+    P->>K: outbox publisher sends payment.requested (key = payment id)
     K->>L: payment.requested
-    L->>LDB: BEGIN; INSERT processed_events (skip if seen);<br/>lock both accounts in id order;<br/>DEBIT payer, CREDIT payee (or refuse: insufficient funds);<br/>INSERT outbox(payment.completed | payment.failed); COMMIT
-    L->>K: payment.completed | payment.failed
+    L->>LDB: one transaction:<br/>record event id, skip if already seen<br/>lock both accounts in id order<br/>debit payer and credit payee, or refuse<br/>insert outbox event with the result
+    L->>K: payment.completed or payment.failed
     K->>P: ledger result
-    P->>PDB: BEGIN; mark processed; PENDING → COMPLETED | FAILED;<br/>INSERT outbox(outcome); COMMIT
-    P->>K: payment.completed | payment.failed (on payment.events)
-    Note over K: notification-service picks up the outcome (6.4)
+    P->>PDB: one transaction:<br/>record event id<br/>PENDING to COMPLETED or FAILED<br/>insert outbox event with the outcome
+    P->>K: outcome on payment.events
+    Note over K: notification-service picks up the outcome (see 6.4)
 ```
 
 If any service crashes at any point, the local transaction either committed (and its event is in the outbox,
@@ -293,17 +310,19 @@ sequenceDiagram
     participant S as Any other service
 
     C->>U: POST /api/auth/login (email, password)
-    U->>DB: find user by lower(email); BCrypt verify<br/>(dummy hash for unknown emails: same timing)
-    U->>DB: INSERT refresh token: SHA-256 hash only, new family id
+    U->>DB: find user by email (case-insensitive), verify BCrypt hash
+    Note right of U: unknown emails are checked against a dummy hash,<br/>so both failures take the same time
+    U->>DB: store refresh token as SHA-256 hash, new family id
     U-->>C: access token (RS256 JWT, 15 min) + refresh token (opaque, 14 days)
-    C->>S: request with Authorization: Bearer <access token>
+    C->>S: request with Bearer access token
     S->>U: GET /.well-known/jwks.json (once, then cached)
-    S->>S: verify signature, issuer, expiry; subject = user id
-    C->>U: POST /api/auth/refresh (refresh token R1)
-    U->>DB: R1 valid → revoke R1, issue R2 in the same family
+    S->>S: verify signature, issuer and expiry, subject = user id
+    C->>U: POST /api/auth/refresh with refresh token R1
+    U->>DB: R1 is valid, so revoke R1 and issue R2 in the same family
     U-->>C: new access token + R2
-    Note over C,U: If R1 is ever presented again (stolen copy),<br/>the whole family is revoked: attacker and victim are both logged out.
-    C->>U: POST /api/auth/logout (R2) → family revoked (204, idempotent)
+    Note over C,U: If R1 is ever presented again (a stolen copy),<br/>the whole family is revoked: attacker and victim are both logged out.
+    C->>U: POST /api/auth/logout with R2
+    U-->>C: 204 No Content, family revoked (idempotent)
 ```
 
 #### 6.4 Notification delivery and reconciliation
@@ -522,17 +541,32 @@ return refused, retry_after = oldest + window - now
 
 ```mermaid
 flowchart TB
-    subgraph host [Docker host]
-        subgraph net [Private Compose network]
-            gw[api-gateway :8080]
-            us[user-service] & ps[payment-service] & ls[ledger-service] & ns[notification-service] & w[notification-workers]
-            kafka[(Kafka · KRaft)]
+    client([Client]) -->|"127.0.0.1:8080, the only published port"| gw
+
+    subgraph compose [Private Docker Compose network]
+        gw[api-gateway]
+
+        subgraph apps [Application containers]
+            direction LR
+            us[user-service]
+            ps[payment-service]
+            ls[ledger-service]
+            ns[notification-service]
+            w[notification-workers]
+        end
+
+        subgraph infra [Infrastructure containers]
+            direction LR
+            kafka[(Kafka 4.1<br/>KRaft)]
             pg[(PostgreSQL 17<br/>4 databases)]
             redis[(Redis 7.4)]
-            mh[MailHog] & mock[WireMock: SMS/push]
+            mh[MailHog]
+            mock[WireMock<br/>SMS and push]
         end
+
+        gw --> apps
+        apps --> infra
     end
-    internet([Client]) -->|127.0.0.1:8080| gw
 ```
 
 - One image per service from `infra/docker/app.Dockerfile` (JRE 21, non-root user).
