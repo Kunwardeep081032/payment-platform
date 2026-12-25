@@ -249,26 +249,21 @@ parallel (3 partitions, 3 consumer threads per service).
 sequenceDiagram
     autonumber
     actor C as Client
-    participant G as Gateway
     participant P as Payment Service
-    participant PDB as payment_db
     participant K as Kafka
     participant L as Ledger Service
-    participant LDB as ledger_db
 
-    C->>G: POST /api/payments (JWT, Idempotency-Key)
-    G->>G: verify JWT, apply rate limit
-    G->>P: forward request
-    P->>PDB: one transaction:<br/>insert payment PENDING (ON CONFLICT DO NOTHING)<br/>insert outbox event payment.requested
-    P-->>C: 201 Created, status PENDING (a retry gets 200 + Idempotent-Replayed)
-    P->>K: outbox publisher sends payment.requested (key = payment id)
+    C->>P: POST /api/payments<br/>(via gateway: JWT, Idempotency-Key)
+    Note over P: one DB transaction:<br/>payment PENDING<br/>+ outbox payment.requested
+    P-->>C: 201 Created (PENDING)
+    P->>K: payment.requested
     K->>L: payment.requested
-    L->>LDB: one transaction:<br/>record event id, skip if already seen<br/>lock both accounts in id order<br/>debit payer and credit payee, or refuse<br/>insert outbox event with the result
-    L->>K: payment.completed or payment.failed
+    Note over L: one DB transaction:<br/>skip if event already seen<br/>lock accounts in id order<br/>debit payer, credit payee<br/>+ outbox result
+    L->>K: payment.completed / failed
     K->>P: ledger result
-    P->>PDB: one transaction:<br/>record event id<br/>PENDING to COMPLETED or FAILED<br/>insert outbox event with the outcome
+    Note over P: one DB transaction:<br/>PENDING to COMPLETED / FAILED<br/>+ outbox outcome
     P->>K: outcome on payment.events
-    Note over K: notification-service picks up the outcome (see 6.4)
+    Note over K: notification-service<br/>reacts to the outcome (6.4)
 ```
 
 If any service crashes at any point, the local transaction either committed (and its event is in the outbox,
@@ -285,15 +280,16 @@ sequenceDiagram
     participant K as Kafka
     participant L as Ledger Service
 
-    Payee->>P: POST /api/payments/{id}/refunds (Idempotency-Key)
-    P->>P: lock payment row (SELECT … FOR UPDATE)<br/>rules: payment COMPLETED, caller is payee,<br/>amount ≤ paid − already refunded
-    P->>P: INSERT refund PENDING + outbox(refund.requested)<br/>trigger keeps payments.refunded_amount
+    Payee->>P: POST /payments/{id}/refunds
+    Note over P: lock payment row<br/>check: COMPLETED, caller is payee,<br/>amount within what is left
+    Note over P: refund PENDING + outbox<br/>(trigger reserves the amount)
     P-->>Payee: 201 Created
     P->>K: refund.requested
     K->>L: refund.requested
-    L->>L: REFUND transaction linked to the original:<br/>DEBIT payee, CREDIT payer (or refuse)
-    L->>K: refund.completed | refund.failed
-    K->>P: result → refund COMPLETED | FAILED<br/>(a failed refund releases its reserved amount)
+    Note over L: REFUND transaction<br/>linked to the original:<br/>debit payee, credit payer
+    L->>K: refund.completed / failed
+    K->>P: result
+    Note over P: refund COMPLETED / FAILED<br/>(failure releases the amount)
 ```
 
 The row lock serialises concurrent refunds of the same payment, and a `CHECK (refunded_amount BETWEEN 0 AND
@@ -306,23 +302,20 @@ sequenceDiagram
     autonumber
     actor C as Client
     participant U as User Service
-    participant DB as user_db
-    participant S as Any other service
+    participant S as Other service
 
-    C->>U: POST /api/auth/login (email, password)
-    U->>DB: find user by email (case-insensitive), verify BCrypt hash
-    Note right of U: unknown emails are checked against a dummy hash,<br/>so both failures take the same time
-    U->>DB: store refresh token as SHA-256 hash, new family id
-    U-->>C: access token (RS256 JWT, 15 min) + refresh token (opaque, 14 days)
-    C->>S: request with Bearer access token
-    S->>U: GET /.well-known/jwks.json (once, then cached)
-    S->>S: verify signature, issuer and expiry, subject = user id
-    C->>U: POST /api/auth/refresh with refresh token R1
-    U->>DB: R1 is valid, so revoke R1 and issue R2 in the same family
+    C->>U: POST /auth/login
+    Note over U: BCrypt check<br/>(dummy hash for unknown<br/>emails: same timing)
+    U-->>C: access token (JWT, 15 min)<br/>+ refresh token R1 (14 days)
+    C->>S: request + Bearer token
+    S->>U: GET /.well-known/jwks.json<br/>(once, then cached)
+    Note over S: verify signature,<br/>issuer, expiry
+    C->>U: POST /auth/refresh (R1)
+    Note over U: revoke R1,<br/>issue R2 in same family
     U-->>C: new access token + R2
-    Note over C,U: If R1 is ever presented again (a stolen copy),<br/>the whole family is revoked: attacker and victim are both logged out.
-    C->>U: POST /api/auth/logout with R2
-    U-->>C: 204 No Content, family revoked (idempotent)
+    Note over C,U: R1 presented again (stolen copy)?<br/>Whole family revoked.
+    C->>U: POST /auth/logout (R2)
+    U-->>C: 204 (family revoked)
 ```
 
 #### 6.4 Notification delivery and reconciliation
@@ -331,27 +324,26 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant K as Kafka
-    participant N as Notification Service
+    participant N as Notification Svc
     participant W as Worker
     participant R as Redis
-    participant M as SMTP (MailHog)
 
     K->>N: payment.completed
-    N->>N: one notification per party and channel, PENDING<br/>(unique on source event + user + channel) + outbox
-    N->>K: notification.requested → notification.email
-    K->>W: notification.requested
-    W->>R: already sent? SET NX claim (expires 2 min)
-    alt not sent yet and claim won
-        W->>M: send (up to 3 attempts, backoff 1 s then 2 s)
-        W->>R: mark sent (kept 7 days)
+    Note over N: notification per party,<br/>PENDING + outbox
+    N->>K: notification.email
+    K->>W: notification request
+    W->>R: sent before? claim (SET NX)
+    alt first time
+        Note over W: send email<br/>(3 attempts, backoff)
+        W->>R: mark sent (7 days)
         W->>K: notification.sent
-    else permanent failure / retries exhausted
+    else retries exhausted
         W->>K: notification.failed
     end
-    K->>N: delivery report → SENT | FAILED
-    loop every minute: reconciler
-        N->>N: PENDING with no report for 15 min<br/>(FOR UPDATE SKIP LOCKED)
-        N->>K: dispatch again (at most 3 dispatches in total), then give up → FAILED
+    K->>N: delivery report
+    Note over N: SENT / FAILED
+    loop every minute
+        Note over N: no report for 15 min?<br/>re-dispatch (max 3),<br/>then give up
     end
 ```
 
