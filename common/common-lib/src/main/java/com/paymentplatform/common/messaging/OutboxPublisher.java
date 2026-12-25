@@ -13,8 +13,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -29,6 +31,7 @@ public class OutboxPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxPublisher.class);
     private static final long LOCK_ID = 7_201_001;
+    static final int BATCH_SIZE = 100;
 
     private final JdbcClient jdbc;
     private final KafkaTemplate<String, String> kafka;
@@ -51,33 +54,54 @@ public class OutboxPublisher {
         this.router = router.getIfAvailable(() -> (eventType, defaultTopic) -> defaultTopic);
     }
 
+    /**
+     * Publishes waiting events every poll interval, and keeps going without pausing while full batches remain.
+     * So a burst of events drains at Kafka speed instead of one batch per interval.
+     */
     @Scheduled(fixedDelayString = "${platform.outbox.poll-interval-ms:500}")
     void publish() {
-        transaction.executeWithoutResult(status -> publishBatch());
+        int published;
+        do {
+            published = transaction.execute(status -> publishBatch());
+        } while (published == BATCH_SIZE);
     }
 
-    private void publishBatch() {
+    /**
+     * Sends one batch and marks the events that Kafka acknowledged; returns how many were marked.
+     * All sends are started before waiting for any, so the batch costs about one round trip, not one per event.
+     */
+    int publishBatch() {
         // Only one instance publishes at a time, otherwise events could overtake each other
         if (!jdbc.sql("SELECT pg_try_advisory_xact_lock(:id)").param("id", LOCK_ID).query(Boolean.class).single()) {
-            return;
+            return 0;
         }
-        for (PendingEvent event : nextEvents()) {
-            if (!send(event)) {
-                return;
-            }
-            jdbc.sql("UPDATE outbox_events SET published_at = now() WHERE id = :id")
-                    .param("id", event.message().id()).update();
+        List<PendingEvent> events = nextEvents();
+        // The producer is idempotent, so records sent in this order reach each partition in this order
+        List<CompletableFuture<?>> sends = new ArrayList<>(events.size());
+        for (PendingEvent event : events) {
+            sends.add(send(event));
         }
+        List<UUID> acknowledged = acknowledgedPrefix(events, sends);
+        if (!acknowledged.isEmpty()) {
+            jdbc.sql("UPDATE outbox_events SET published_at = now() WHERE id = ANY(:ids)")
+                    .param("ids", acknowledged.toArray(UUID[]::new)).update();
+        }
+        return acknowledged.size();
     }
 
+    /**
+     * Loads the oldest unpublished events, up to one batch.
+     * Uses the partial index on unpublished events, so it stays fast as the table grows.
+     */
     private List<PendingEvent> nextEvents() {
         return jdbc.sql("""
                         SELECT id, event_type, aggregate_id, payload::text AS payload
                         FROM outbox_events
                         WHERE published_at IS NULL
                         ORDER BY created_at
-                        LIMIT 100
+                        LIMIT :limit
                         """)
+                .param("limit", BATCH_SIZE)
                 .query((rs, row) -> new PendingEvent(
                         rs.getObject("aggregate_id", UUID.class).toString(),
                         new EventMessage(rs.getObject("id", UUID.class), rs.getString("event_type"),
@@ -85,17 +109,40 @@ public class OutboxPublisher {
                 .list();
     }
 
-    private boolean send(PendingEvent event) {
+    /**
+     * Starts sending one event to its topic, without waiting for Kafka.
+     * A send that cannot even start (e.g. serialization) is returned as an already failed future.
+     */
+    private CompletableFuture<?> send(PendingEvent event) {
         try {
             String destination = router.topicFor(event.message().type(), topic);
-            kafka.send(event.message().toRecord(destination, event.key())).get(15, TimeUnit.SECONDS);
-            return true;
-        } catch (KafkaException | ExecutionException | TimeoutException e) {
-            log.warn("Could not publish event {}, will retry: {}", event.message().id(), e.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            return kafka.send(event.message().toRecord(destination, event.key()));
+        } catch (KafkaException e) {
+            return CompletableFuture.failedFuture(e);
         }
-        return false;
+    }
+
+    /**
+     * Waits for the sends in order and returns the ids up to the first failure.
+     * Events after a failure are sent again next time even if Kafka took them: a duplicate, never a gap, and
+     * consumers ignore duplicates.
+     */
+    private List<UUID> acknowledgedPrefix(List<PendingEvent> events, List<CompletableFuture<?>> sends) {
+        List<UUID> acknowledged = new ArrayList<>(events.size());
+        for (int i = 0; i < events.size(); i++) {
+            UUID id = events.get(i).message().id();
+            try {
+                sends.get(i).get(15, TimeUnit.SECONDS);
+                acknowledged.add(id);
+            } catch (ExecutionException | TimeoutException e) {
+                log.warn("Could not publish event {}, will retry: {}", id, e.getMessage());
+                break;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return acknowledged;
     }
 
     private record PendingEvent(String key, EventMessage message) {
