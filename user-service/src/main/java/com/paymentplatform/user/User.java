@@ -37,12 +37,21 @@ public class User {
     @Column(nullable = false)
     private Instant updatedAt;
 
+    // BCrypt hash; null only for users registered before login existed
+    @Column(length = 100)
+    private String passwordHash;
+
     protected User() {
     }
 
-    public User(String email, String fullName) {
+    /**
+     * Creates an ACTIVE user with an already hashed password.
+     * The plain password never reaches this class.
+     */
+    public User(String email, String fullName, String passwordHash) {
         this.email = email;
         this.fullName = fullName;
+        this.passwordHash = passwordHash;
         this.status = UserStatus.ACTIVE;
         this.createdAt = now();
         this.updatedAt = this.createdAt;
@@ -80,5 +89,21 @@ public class User {
 
     public Instant getUpdatedAt() {
         return updatedAt;
+    }
+
+    /**
+     * Returns the BCrypt hash of the password, or null if the user has none.
+     * Only the login code reads it, to check a password.
+     */
+    public String getPasswordHash() {
+        return passwordHash;
+    }
+
+    /**
+     * Tells whether this user may log in: the account is ACTIVE and has a password.
+     * Suspended and closed accounts keep their data but cannot get new tokens.
+     */
+    public boolean canLogIn() {
+        return status == UserStatus.ACTIVE && passwordHash != null;
     }
 }

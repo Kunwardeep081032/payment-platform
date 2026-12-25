@@ -16,12 +16,18 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: ${JWT_ISSUER_URI:http://localhost:9000}
+          # Tokens are issued and signed by user-service; its public key is fetched once and cached
+          jwk-set-uri: ${JWT_JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
+          issuer-uri: ${JWT_ISSUER:http://localhost:8081}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     consumer:
       group-id: payment-service
       auto-offset-reset: earliest
+    listener:
+      # One consumer thread per partition. Events are keyed by aggregate id, so each payment's events still
+      # arrive in order on one thread, while different payments are handled in parallel.
+      concurrency: ${KAFKA_LISTENER_CONCURRENCY:3}
     producer:
       acks: all
       properties:

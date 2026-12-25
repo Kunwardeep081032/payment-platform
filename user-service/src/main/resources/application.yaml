@@ -12,11 +12,6 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          issuer-uri: ${JWT_ISSUER_URI:http://localhost:9000}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
@@ -30,6 +25,14 @@ spring:
 platform:
   outbox:
     topic: user.events
+  # user-service issues the platform's tokens. Set the key pair in production (PEM text);
+  # without it a temporary key is generated and tokens stop working on restart.
+  auth:
+    issuer: ${JWT_ISSUER:http://localhost:8081}
+    access-token-ttl: 15m
+    refresh-token-ttl: 14d
+    private-key-pem: ${JWT_PRIVATE_KEY:}
+    public-key-pem: ${JWT_PUBLIC_KEY:}
 
 management:
   endpoints:

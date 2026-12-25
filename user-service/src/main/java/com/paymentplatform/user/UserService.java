@@ -5,6 +5,7 @@ import com.paymentplatform.events.UserRegisteredEvent;
 import com.paymentplatform.events.UserUpdatedEvent;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,15 +18,25 @@ public class UserService {
 
     private final UserRepository users;
     private final Outbox outbox;
+    private final PasswordEncoder passwordEncoder;
 
-    public UserService(UserRepository users, Outbox outbox) {
+    /**
+     * Receives the repository, the outbox and the password encoder (BCrypt).
+     * The encoder is an interface, so the hashing algorithm can change without touching this class.
+     */
+    public UserService(UserRepository users, Outbox outbox, PasswordEncoder passwordEncoder) {
         this.users = users;
         this.outbox = outbox;
+        this.passwordEncoder = passwordEncoder;
     }
 
+    /**
+     * Registers a user with a hashed password and announces them with user.registered.
+     * The password itself is not stored and not put in the event.
+     */
     @Transactional
-    public User register(String email, String fullName) {
-        User user = saveNew(new User(email, fullName));
+    public User register(String email, String fullName, String password) {
+        User user = saveNew(new User(email, fullName, passwordEncoder.encode(password)));
         outbox.add(UserRegisteredEvent.TYPE, user.getId(),
                 new UserRegisteredEvent(user.getId(), user.getEmail(), user.getFullName()));
         return user;

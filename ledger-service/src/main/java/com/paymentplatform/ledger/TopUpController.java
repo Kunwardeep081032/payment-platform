@@ -1,5 +1,6 @@
 package com.paymentplatform.ledger;
 
+import com.paymentplatform.common.web.CurrentUser;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Digits;
@@ -15,20 +16,34 @@ import org.springframework.web.bind.annotation.RestController;
 import java.math.BigDecimal;
 import java.util.UUID;
 
-/** Adds test money. Only exists in the "local" profile, because it creates money from nothing. */
+/**
+ * Adds test money. Only exists in the "local" and "demo" profiles, because it creates money from nothing.
+ * "demo" is for running the platform in Docker with login on: users may then only top up their own wallet.
+ */
 @RestController
-@Profile("local")
+@Profile("local | demo")
 public class TopUpController {
 
     private final LedgerService ledgerService;
+    private final CurrentUser currentUser;
 
-    public TopUpController(LedgerService ledgerService) {
+    /**
+     * Receives the ledger service and the current-user helper used for the ownership check.
+     * The controller holds no business rules itself.
+     */
+    public TopUpController(LedgerService ledgerService, CurrentUser currentUser) {
         this.ledgerService = ledgerService;
+        this.currentUser = currentUser;
     }
 
+    /**
+     * Adds money to the user's wallet; repeating a request id has no further effect.
+     * With login on, users may only top up their own wallet.
+     */
     @PostMapping("/api/ledger/top-ups")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void topUp(@Valid @RequestBody TopUpRequest request) {
+        currentUser.requireSelf(request.userId());
         ledgerService.topUp(request.requestId(), request.userId(), request.amount());
     }
 

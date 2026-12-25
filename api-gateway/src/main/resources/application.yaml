@@ -8,12 +8,25 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: ${JWT_ISSUER_URI:http://localhost:9000}
+          # Tokens are issued and signed by user-service; its public key is fetched once and cached
+          jwk-set-uri: ${JWT_JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
+          issuer-uri: ${JWT_ISSUER:http://localhost:8081}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      connect-timeout: 1s
+      timeout: 500ms
   cloud:
     gateway:
       server:
         webmvc:
           routes:
+            # Login, refresh and logout; open to everyone, but rate limited more strictly
+            - id: auth
+              uri: ${USER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/auth/**
             - id: user-service
               uri: ${USER_SERVICE_URL:http://localhost:8081}
               predicates:
@@ -30,6 +43,20 @@ spring:
               uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8084}
               predicates:
                 - Path=/api/notifications/**
+
+# Requests allowed per window. Login endpoints count per client IP; other calls per user, or per IP if anonymous.
+gateway:
+  rate-limit:
+    enabled: true
+    auth:
+      limit: 10
+      window: 1m
+    user:
+      limit: 120
+      window: 1m
+    anonymous:
+      limit: 60
+      window: 1m
 
 management:
   endpoints:

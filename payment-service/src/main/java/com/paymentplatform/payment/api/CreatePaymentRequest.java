@@ -10,7 +10,7 @@ import java.math.BigDecimal;
 import java.util.Locale;
 import java.util.UUID;
 
-// TODO when login is added: take payerId from the token instead of the body
+// payerId must be the logged-in user; PaymentAccess refuses anything else with 403
 public record CreatePaymentRequest(
         @NotNull UUID payerId,
         @NotNull UUID payeeId,

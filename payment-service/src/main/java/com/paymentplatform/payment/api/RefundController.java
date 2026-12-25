@@ -1,5 +1,7 @@
 package com.paymentplatform.payment.api;
 
+import com.paymentplatform.payment.service.PaymentAccess;
+import com.paymentplatform.payment.service.PaymentService;
 import com.paymentplatform.payment.service.RefundService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
@@ -14,30 +16,34 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 import java.util.UUID;
 
-// TODO when login is added: only the payee (or support staff) may refund a payment
 @RestController
 @RequestMapping("/api/payments/{paymentId}/refunds")
 public class RefundController {
 
     private final RefundService refundService;
+    private final PaymentService paymentService;
+    private final PaymentAccess access;
 
     /**
-     * Receives the refund service.
+     * Receives the refund service, plus the payment service and access rules used to check who is asking.
      * Separate from PaymentController so each controller has a single responsibility.
      */
-    public RefundController(RefundService refundService) {
+    public RefundController(RefundService refundService, PaymentService paymentService, PaymentAccess access) {
         this.refundService = refundService;
+        this.paymentService = paymentService;
+        this.access = access;
     }
 
     /**
      * Requests a full or partial refund of a completed payment, with an Idempotency-Key like payments.
-     * Returns 201 with the PENDING refund, 200 for a repeated key, or 409 if a refund rule refuses it.
+     * Only the payee may refund. Returns 201, 200 for a repeated key, or 409 if a refund rule refuses it.
      */
     @PostMapping
     public ResponseEntity<RefundResponse> create(
             @PathVariable UUID paymentId,
             @RequestHeader(IdempotentResponses.IDEMPOTENCY_KEY) String idempotencyKey,
             @Valid @RequestBody CreateRefundRequest request) {
+        access.checkCanRefund(paymentService.get(paymentId));
         String key = IdempotentResponses.requireValidKey(idempotencyKey);
         return IdempotentResponses.of(refundService.request(paymentId, key, request.toNewRefund()),
                 RefundResponse::from, refund -> "/api/payments/" + paymentId + "/refunds/" + refund.getId());
@@ -49,6 +55,7 @@ public class RefundController {
      */
     @GetMapping
     public List<RefundResponse> list(@PathVariable UUID paymentId) {
+        access.checkCanView(paymentService.get(paymentId));
         return refundService.list(paymentId).stream().map(RefundResponse::from).toList();
     }
 
@@ -58,6 +65,7 @@ public class RefundController {
      */
     @GetMapping("/{refundId}")
     public RefundResponse get(@PathVariable UUID paymentId, @PathVariable UUID refundId) {
+        access.checkCanView(paymentService.get(paymentId));
         return RefundResponse.from(refundService.get(paymentId, refundId));
     }
 }

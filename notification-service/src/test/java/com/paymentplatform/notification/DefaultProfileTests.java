@@ -29,4 +29,19 @@ class DefaultProfileTests {
         mvc.perform(get("/api/notifications/{id}", unknown)).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/notifications/{id}", unknown).with(jwt())).andExpect(status().isNotFound());
     }
+
+    /**
+     * A user may only list their own notifications; another user's id gets 403.
+     * Their own (empty) inbox answers 200.
+     */
+    @Test
+    void showsInboxOnlyToItsOwner() throws Exception {
+        UUID me = UUID.randomUUID();
+        mvc.perform(get("/api/notifications").param("userId", UUID.randomUUID().toString())
+                        .with(jwt().jwt(t -> t.subject(me.toString()))))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/notifications").param("userId", me.toString())
+                        .with(jwt().jwt(t -> t.subject(me.toString()))))
+                .andExpect(status().isOk());
+    }
 }

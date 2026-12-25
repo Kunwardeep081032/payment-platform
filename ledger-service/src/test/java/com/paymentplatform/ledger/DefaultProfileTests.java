@@ -27,4 +27,17 @@ class DefaultProfileTests {
         mvc.perform(post("/api/ledger/top-ups").with(jwt()).contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isNotFound());
     }
+
+    /**
+     * A user may only see their own wallets; another user's id gets 403.
+     * With their own id the request reaches the ledger, which answers 404 since this user has no wallet.
+     */
+    @Test
+    void showsWalletsOnlyToTheirOwner() throws Exception {
+        UUID me = UUID.randomUUID();
+        mvc.perform(get("/api/ledger/wallets/{id}", UUID.randomUUID()).with(jwt().jwt(t -> t.subject(me.toString()))))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/ledger/wallets/{id}", me).with(jwt().jwt(t -> t.subject(me.toString()))))
+                .andExpect(status().isNotFound());
+    }
 }
