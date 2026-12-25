@@ -8,10 +8,6 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5433/ledger}
     username: ${DB_USERNAME:ledger}
     password: ${DB_PASSWORD:ledger}
-  jpa:
-    open-in-view: false
-    hibernate:
-      ddl-auto: validate
   security:
     oauth2:
       resourceserver:
@@ -22,11 +18,17 @@ spring:
     consumer:
       group-id: ledger-service
       auto-offset-reset: earliest
-      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+    producer:
+      acks: all
       properties:
-        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
-        spring.json.trusted.packages: com.paymentplatform.events
+        # Fail fast when Kafka is down. The outbox retries.
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+
+platform:
+  outbox:
+    topic: ledger.events
 
 management:
   endpoints:

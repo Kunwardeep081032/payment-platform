@@ -18,6 +18,10 @@
     <dependencies>
         <dependency>
             <groupId>com.paymentplatform</groupId>
+            <artifactId>common-events</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.paymentplatform</groupId>
             <artifactId>common-lib</artifactId>
         </dependency>
         <dependency>

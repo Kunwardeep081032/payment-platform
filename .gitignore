@@ -12,6 +12,9 @@ out/
 .env.*
 !.env.example
 
+# Database backups contain real data
+backups/
+
 # Logs and dumps
 *.log
 *.hprof
